@@ -1,0 +1,27 @@
+# Оркестрация графа и компоненты LangChain
+langgraph>=0.2.0
+langchain-core>=0.3.0
+langchain-community>=0.3.0
+langchain-huggingface>=0.1.0
+langchain-text-splitters>=0.3.0
+
+# Локальная LLM (4-bit), эмбеддинги и реранкер
+transformers>=4.45.0
+accelerate>=0.34.0
+bitsandbytes>=0.44.0
+sentence-transformers>=3.0.0
+
+# Локальный векторный индекс
+faiss-cpu>=1.8.0
+
+# Бесплатный веб-поиск
+duckduckgo-search>=6.0.0
+ddgs
+
+# Загрузка документации и валидация структур
+requests>=2.31.0
+pydantic>=2.7.0
+
+# Для этапа оценки (раскомментировать в 03_evaluation.ipynb при использовании ragas)
+# ragas>=0.2.0
+# datasets>=2.20.0
