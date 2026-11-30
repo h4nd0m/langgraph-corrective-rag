@@ -1,0 +1,109 @@
+import re
+from pathlib import Path
+import requests
+from langchain_core.documents import Document
+from langchain_text_splitters import (
+    MarkdownHeaderTextSplitter,
+    RecursiveCharacterTextSplitter,
+)
+
+DEFAULT_DOCS_URL = "https://docs.langchain.com/llms-full.txt"
+DEFAULT_RAW_PATH = "data/llms-full.txt"
+
+_PAGE_RE = re.compile(r"(?m)^(?:# [^\n]+\n+)?(?:Source|URL):\s*(https?://\S+)")
+_TITLE_RE = re.compile(r"(?m)^#\s+(.+)$")
+_FOOTER_RE = re.compile(r"(?s)\n\*{3,}\s*\n+\[Connect these docs\].*$")
+_EXCLUDED_URL_PARTS = ("/javascript/", "/js/", "typescript")
+
+
+def download_raw_docs(
+    url: str = DEFAULT_DOCS_URL,
+    save_path: str = DEFAULT_RAW_PATH,
+    force: bool = False,
+) -> str:
+    path = Path(save_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    if force or not path.exists():
+        with requests.get(url, stream=True, timeout=60) as r:
+            r.raise_for_status()
+            with path.open("wb") as f:
+                for chunk in r.iter_content(chunk_size=1024 * 1024):
+                    f.write(chunk)
+
+    return path.read_text(encoding="utf-8")
+
+
+def extract_langgraph_pages(raw_text: str) -> list[dict[str, str]]:
+    matches = list(_PAGE_RE.finditer(raw_text))
+    pages: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+
+    for i, m in enumerate(matches):
+        url = m.group(1).strip()
+        url_l = url.lower()
+
+        if "langgraph" not in url_l or url in seen_urls:
+            continue
+        if any(bad in url_l for bad in _EXCLUDED_URL_PARTS):
+            continue
+
+        start = m.start()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(raw_text)
+        content = _FOOTER_RE.sub("", raw_text[start:end]).strip()
+
+        if len(content) <= 100:
+            continue
+
+        title_match = _TITLE_RE.search(content)
+        title = title_match.group(1).strip() if title_match else url.rstrip("/").split("/")[-1]
+
+        seen_urls.add(url)
+        pages.append({"title": title, "source": url, "content": content})
+
+    return pages
+
+
+def chunk_documents(
+    pages: list[dict[str, str]],
+    chunk_size: int = 1000,
+    chunk_overlap: int = 150,
+    min_chunk_len: int = 80,
+) -> list[Document]:
+    md_splitter = MarkdownHeaderTextSplitter(
+        headers_to_split_on=[("#", "h1"), ("##", "h2"), ("###", "h3")],
+        strip_headers=False,
+    )
+    text_splitter = RecursiveCharacterTextSplitter(
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
+        separators=["\n#### ", "\n\n", "\n", " ", ""],
+    )
+
+    chunks: list[Document] = []
+    for page in pages:
+        md_splits = md_splitter.split_text(page["content"])
+        for split in md_splits:
+            header_path = " > ".join(
+                split.metadata[h] for h in ("h1", "h2", "h3") if h in split.metadata
+            )
+            split.metadata.update({
+                "title": page["title"],
+                "source": page["source"],
+                "section": header_path or page["title"],
+            })
+        chunks.extend(text_splitter.split_documents(md_splits))
+
+    return [c for c in chunks if len(c.page_content.strip()) >= min_chunk_len]
+
+
+def prepare_chunks(
+    url: str = DEFAULT_DOCS_URL,
+    raw_path: str = DEFAULT_RAW_PATH,
+    chunk_size: int = 1000,
+    chunk_overlap: int = 150,
+    force_download: bool = False,
+) -> list[Document]:
+    raw_text = download_raw_docs(url=url, save_path=raw_path, force=force_download)
+    pages = extract_langgraph_pages(raw_text)
+    return chunk_documents(pages, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
