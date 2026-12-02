@@ -1,7 +1,9 @@
 import re
 from pathlib import Path
 import requests
+from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
 from langchain_text_splitters import (
     MarkdownHeaderTextSplitter,
     RecursiveCharacterTextSplitter,
@@ -9,6 +11,7 @@ from langchain_text_splitters import (
 
 DEFAULT_DOCS_URL = "https://docs.langchain.com/llms-full.txt"
 DEFAULT_RAW_PATH = "data/llms-full.txt"
+DEFAULT_INDEX_DIR = "faiss_langgraph_index"
 
 _PAGE_RE = re.compile(r"(?m)^(?:# [^\n]+\n+)?(?:Source|URL):\s*(https?://\S+)")
 _TITLE_RE = re.compile(r"(?m)^#\s+(.+)$")
@@ -107,3 +110,38 @@ def prepare_chunks(
     raw_text = download_raw_docs(url=url, save_path=raw_path, force=force_download)
     pages = extract_langgraph_pages(raw_text)
     return chunk_documents(pages, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+
+
+def build_faiss_index(
+    chunks: list[Document],
+    embeddings: Embeddings,
+    index_dir: str = DEFAULT_INDEX_DIR,
+) -> FAISS:
+    vectorstore = FAISS.from_documents(chunks, embeddings)
+    Path(index_dir).mkdir(parents=True, exist_ok=True)
+    vectorstore.save_local(index_dir)
+    return vectorstore
+
+
+def load_faiss_index(
+    embeddings: Embeddings,
+    index_dir: str = DEFAULT_INDEX_DIR,
+) -> FAISS:
+    return FAISS.load_local(
+        index_dir,
+        embeddings,
+        allow_dangerous_deserialization=True,
+    )
+
+
+def get_or_build_vectorstore(
+    embeddings: Embeddings,
+    index_dir: str = DEFAULT_INDEX_DIR,
+    force_rebuild: bool = False,
+    **chunk_kwargs,
+) -> FAISS:
+    index_file = Path(index_dir) / "index.faiss"
+    if not force_rebuild and index_file.exists():
+        return load_faiss_index(embeddings, index_dir)
+    chunks = prepare_chunks(**chunk_kwargs)
+    return build_faiss_index(chunks, embeddings, index_dir)
