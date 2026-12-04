@@ -41,7 +41,9 @@ def load_qwen_model(model_name: str = DEFAULT_LLM_MODEL):
         dtype=torch.float16,
         low_cpu_mem_usage=True,
     )
+    model.generation_config.max_length = None
     model.eval()
+
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
