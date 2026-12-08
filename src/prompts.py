@@ -22,9 +22,10 @@ REWRITE_QUERY_PROMPT = ChatPromptTemplate.from_messages([
     (
         "system",
         "You are a search query optimizer for technical documentation.\n"
-        "Rewrite the user's question into a concise, high-signal English web search query "
-        "focused on Python and LangGraph.\n"
-        "Return ONLY the search query string — no quotes, no prefixes, no explanations.",
+        "Convert the user's question into 3 to 6 concise English search keywords "
+        "focused on Python and LangGraph (e.g. 'LangGraph FastAPI Docker Redis').\n"
+        "Do NOT write full sentences or words like 'how to'.\n"
+        "Return ONLY the keywords string — no quotes, no prefixes, no explanations.",
     ),
     (
         "human",

@@ -1,5 +1,6 @@
-import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import re
 import requests
 from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
@@ -10,6 +11,7 @@ from langchain_text_splitters import (
 )
 
 DEFAULT_DOCS_URL = "https://docs.langchain.com/llms-full.txt"
+DEFAULT_LLMS_INDEX_URL = "https://docs.langchain.com/llms.txt"
 DEFAULT_RAW_PATH = "data/llms-full.txt"
 DEFAULT_INDEX_DIR = "faiss_langgraph_index"
 
@@ -17,6 +19,42 @@ _PAGE_RE = re.compile(r"(?m)^(?:# [^\n]+\n+)?(?:Source|URL):\s*(https?://\S+)")
 _TITLE_RE = re.compile(r"(?m)^#\s+(.+)$")
 _FOOTER_RE = re.compile(r"(?s)\n\*{3,}\s*\n+\[Connect these docs\].*$")
 _EXCLUDED_URL_PARTS = ("/javascript/", "/js/", "typescript")
+
+
+def _fetch_from_llms_txt(index_url: str = DEFAULT_LLMS_INDEX_URL) -> str:
+    index_text = requests.get(index_url, timeout=30).text
+    links = re.findall(r"\[([^\]]+)\]\((https?://[^\s\)]+)\)", index_text)
+
+    seen: set[str] = set()
+    targets: list[tuple[str, str, str]] = []
+    for title, url in links:
+        url_l = url.lower()
+        if "langgraph" in url_l and not any(b in url_l for b in _EXCLUDED_URL_PARTS):
+            if url not in seen:
+                seen.add(url)
+                md_url = url if url.endswith(".md") else f"{url.rstrip('/')}.md"
+                targets.append((title.strip(), url, md_url))
+
+    def _get_md(item: tuple[str, str, str]) -> str | None:
+        title, url, md_url = item
+        for candidate in (md_url, url):
+            try:
+                r = requests.get(candidate, timeout=20)
+                if r.status_code == 200 and len(r.text.strip()) > 100:
+                    body = r.text.strip()
+                    header = "" if body.startswith("# ") else f"# {title}\n"
+                    return f"{header}Source: {url}\n\n{body}"
+            except Exception:
+                continue
+        return None
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        pages = [p for p in pool.map(_get_md, targets) if p]
+
+    if not pages:
+        raise RuntimeError("Не удалось загрузить страницы LangGraph ни из llms-full.txt, ни из llms.txt")
+
+    return "\n\n".join(pages)
 
 
 def download_raw_docs(
@@ -28,13 +66,23 @@ def download_raw_docs(
     path.parent.mkdir(parents=True, exist_ok=True)
 
     if force or not path.exists():
-        with requests.get(url, stream=True, timeout=60) as r:
-            r.raise_for_status()
-            with path.open("wb") as f:
-                for chunk in r.iter_content(chunk_size=1024 * 1024):
-                    f.write(chunk)
+        try:
+            with requests.get(url, stream=True, timeout=60) as r:
+                r.raise_for_status()
+                with path.open("wb") as f:
+                    for chunk in r.iter_content(chunk_size=1024 * 1024):
+                        f.write(chunk)
+            text = path.read_text(encoding="utf-8")
+        except requests.HTTPError as e:
+            if e.response is not None and e.response.status_code == 404:
+                text = _fetch_from_llms_txt()
+                path.write_text(text, encoding="utf-8")
+            else:
+                raise
+    else:
+        text = path.read_text(encoding="utf-8")
 
-    return path.read_text(encoding="utf-8")
+    return text
 
 
 def extract_langgraph_pages(raw_text: str) -> list[dict[str, str]]:
